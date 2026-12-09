@@ -1,5 +1,5 @@
 --[[--
-kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.1.8）
+kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.1.9）
 
 UI 文案按系统语言显示：系统为简体中文时显示中文，其它（含英文）显示英文。
 判定依据为 KOReader 启动时已加载的 locale（require("gettext").current_lang，
@@ -42,7 +42,11 @@ UI 文案按系统语言显示：系统为简体中文时显示中文，其它�
     一直在涨（真实下载）仍按「无网络」误关。修复：在线判定改为 ip_valid(ip) or traffic，
     有 80 端口流量即视为联网并清零离线计数；离线关闭需「无 IP 且无传输」双条件，杜绝误关。
     同时加固 get_ip：兼容 ifconfig 新旧格式、扫描任意网卡并排除 loopback；关闭前打判据日志。
-  * v1.1.8 误关根治（本次）：v1.1.7 后仍在 2 分钟误关，日志 auto-close 显示 ip=nil、bytes=nil
+  * v1.1.9 目录定位加固：偶发「找不到 KUAL 扩展目录」——旧版每次调用 fb_bridge.sh 都在顶层
+    fork 一个 grep 遍历 config.xml，PW4 低内存 + Storefront 后台联网 + 3~10s 探针并发下偶发
+    瞬时失败而误报。改为 shell 内置 read+case 匹配（零 grep fork）、找到后原子写缓存复用、
+    直置全局 DIR（省子 shell）、失败写 /tmp/fb_ext_diag.log 诊断；缓存目录失效自动重扫。
+  * v1.1.8 误关根治：v1.1.7 后仍在 2 分钟误关，日志 auto-close 显示 ip=nil、bytes=nil
     ——根因是 probe_cached() 写成 `local parsed = line and line:match(...)`，Lua 的 and 短路
     只保留第一个捕获值，把 ip、bytes 两个判据截断丢失；st="on" 能过存活判断，但看护按
     ip_valid(nil)=false 累计 12 轮误关正在浏览的用户。修复：直接 match 并用三 local 接收返回
@@ -85,7 +89,7 @@ end
 local ok_tv, tv_module = pcall(require, "ui/widget/textviewer")
 local TextViewer = (ok_tv and type(tv_module) == "table") and tv_module or nil
 
-local PLUGIN_VERSION = "1.1.8"
+local PLUGIN_VERSION = "1.1.9"
 
 -- 依赖项目开源地址：KUAL 扩展包「网页文件管理器 2」（提供核心程序）
 local URL_KUAL_EXT = "https://github.com/Gh9518/kindle-filebrowser-optimized"

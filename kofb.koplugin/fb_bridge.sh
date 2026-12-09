@@ -25,26 +25,87 @@ EXT_ID='<id>filebrowser</id>'
 PIDFILE=/tmp/fb_koreader.pid
 LOGFILE=/tmp/fb_koreader.log
 
-# 定位 KUAL 扩展目录：显式指定 → 按 config.xml 的 id 精确识别（兼容目录改名）→ 默认路径
+# 定位 KUAL 扩展目录：显式指定 → 缓存复用 → 按 config.xml 的 id 精确识别（兼容目录改名）→ 默认路径
 # 注意：定位只判断「目录」，不要求核心二进制已存在 —— 首次使用时核心尚未下载，
 # 目录是合法的，应由 start 分支单独报 "no core"，而不是误报 "extension not found"。
+#
+# v1.1.9 健壮性修复（根治「偶尔找不到扩展目录」）：
+#   旧版每次调用 fb_bridge.sh 都在顶层 `DIR=$(find_ext)` 重新遍历扩展目录，并对每个
+#   config.xml fork 一个 grep。PW4 低内存 + Storefront 后台联网 + 每 3~10s 的后台探针
+#   并发时，grep 子进程 / glob 会偶发瞬时失败，find_ext 偶发返回空 → 误报「未找到」。
+#   目录本身稳定存在，「偶尔」正是瞬时 fork/IO 失败的特征。修复四点：
+#     ① 用 shell 内置 read+case 匹配 id，零 grep fork；
+#     ② 找到后原子写缓存，后续命中且目录仍有效即复用，规避瞬时扫描失败；
+#     ③ 直接置全局 DIR，不再用命令替换（省一个子 shell）；
+#     ④ 失败时写诊断日志 /tmp/fb_ext_diag.log，记录现场便于提取定位真因。
+EXT_CACHE=/tmp/fb_ext_dir
+EXT_DIAG=/tmp/fb_ext_diag.log
+
+# 零 fork：内置逐行读 config.xml 并匹配扩展 id（不调用 grep，避免低内存 fork 失败漏判）
+config_has_id() {
+    while IFS= read -r _fbline; do
+        case "$_fbline" in
+            *"$EXT_ID"*) return 0 ;;
+        esac
+    done < "$1"
+    return 1
+}
+
+# 缓存中的目录仍有效？目录在且（有 config.xml 或 可执行核心）即可复用
+ext_cache_valid() {
+    case "$1" in
+        /*) [ -d "$1" ] && { [ -f "$1/config.xml" ] || [ -x "$1/filebrowser" ]; } ;;
+        *)  return 1 ;;
+    esac
+}
+
+# 找到目录即原子写缓存（.tmp + mv），读侧绝不读到半行
+ext_cache_save() {
+    printf '%s\n' "$1" > "$EXT_CACHE.tmp" 2>/dev/null && \
+        mv -f "$EXT_CACHE.tmp" "$EXT_CACHE" 2>/dev/null
+}
+
+DIR=""
 find_ext() {
+    # 1) 显式指定优先（手动覆盖 / 测试）
     if [ -n "$FB_HOME" ] && [ -d "$FB_HOME" ]; then
-        echo "$FB_HOME"; return 0
+        DIR="$FB_HOME"; return 0
     fi
+    # 2) 缓存复用：一次成功后长期命中，彻底规避瞬时扫描失败（零 fork 读）
+    if [ -f "$EXT_CACHE" ]; then
+        cached=""
+        IFS= read -r cached < "$EXT_CACHE" 2>/dev/null || cached=""
+        if ext_cache_valid "$cached"; then
+            DIR="$cached"; return 0
+        fi
+    fi
+    # 3) 全量扫描：内置 case 匹配 config.xml（零 grep fork），兼容目录改名
     for d in /mnt/us/extensions/* /mnt/base-us/extensions/*; do
         [ -f "$d/config.xml" ] || continue
-        grep -q "$EXT_ID" "$d/config.xml" 2>/dev/null && { echo "$d"; return 0; }
+        if config_has_id "$d/config.xml"; then
+            DIR="$d"; ext_cache_save "$d"; return 0
+        fi
     done
+    # 4) 固定路径兜底
     for d in /mnt/us/extensions/filebrowser /mnt/base-us/extensions/filebrowser; do
-        [ -d "$d" ] && { echo "$d"; return 0; }
+        [ -d "$d" ] && { DIR="$d"; ext_cache_save "$d"; return 0; }
     done
     return 1
 }
-DIR=$(find_ext)
+find_ext
 
 # 目录缺失时给可判定的输出，避免 Lua 侧拿到空串误判
 if [ -z "$DIR" ]; then
+    # 诊断日志（仅失败时 append）：记录失败现场，便于提取定位「偶尔找不到」的真因。
+    # 只保留最近若干条，避免长期累积；写失败也不影响主逻辑。
+    {
+        echo "$(date '+%m-%d %H:%M:%S') find_ext FAILED"
+        echo "  FB_HOME=${FB_HOME:-<empty>} cache=$(cat "$EXT_CACHE" 2>/dev/null)"
+        echo "  /mnt/us/extensions: $(ls /mnt/us/extensions 2>&1 | tr '\n' ' ')"
+        echo "  /mnt/base-us/extensions: $(ls /mnt/base-us/extensions 2>&1 | tr '\n' ' ')"
+    } >> "$EXT_DIAG" 2>/dev/null
+    tail -n 200 "$EXT_DIAG" > "$EXT_DIAG.tmp" 2>/dev/null && \
+        mv -f "$EXT_DIAG.tmp" "$EXT_DIAG" 2>/dev/null
     case "$1" in
         ip)     echo "FB_ERR"; exit 1 ;;
         status) echo "off";    exit 1 ;;
