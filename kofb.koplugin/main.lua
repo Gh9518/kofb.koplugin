@@ -1,5 +1,5 @@
 --[[--
-kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.1.6）
+kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.1.8）
 
 UI 文案按系统语言显示：系统为简体中文时显示中文，其它（含英文）显示英文。
 判定依据为 KOReader 启动时已加载的 locale（require("gettext").current_lang，
@@ -36,6 +36,17 @@ UI 文案按系统语言显示：系统为简体中文时显示中文，其它�
     该命令含 iptables 全表遍历 + ifconfig×4 + ps，低内存 PW4 上、叠加 Storefront 后台联网时
     可长时间阻塞 UI 线程。改为后台 spawn 探针写缓存、主线程只读缓存文件（零 fork、零阻塞），
     彻底消除卡屏；菜单/启动等用户主动触发的即时查询仍用同步 probe，交互不受影响。
+  * v1.1.7 误关修复：crash.log 显示 start OK 有 IP（10.40.242.28），约 2 分钟后却按
+    「无网络」关闭、反复 3 次；用户当时正在联网浏览/下载。根因：看护的在线判定（IP 字符串）
+    与传输判定（bytes）完全独立——IP 一旦因异步缓存/get_ip 偶发失败连续 12 轮无效，即使 bytes
+    一直在涨（真实下载）仍按「无网络」误关。修复：在线判定改为 ip_valid(ip) or traffic，
+    有 80 端口流量即视为联网并清零离线计数；离线关闭需「无 IP 且无传输」双条件，杜绝误关。
+    同时加固 get_ip：兼容 ifconfig 新旧格式、扫描任意网卡并排除 loopback；关闭前打判据日志。
+  * v1.1.8 误关根治（本次）：v1.1.7 后仍在 2 分钟误关，日志 auto-close 显示 ip=nil、bytes=nil
+    ——根因是 probe_cached() 写成 `local parsed = line and line:match(...)`，Lua 的 and 短路
+    只保留第一个捕获值，把 ip、bytes 两个判据截断丢失；st="on" 能过存活判断，但看护按
+    ip_valid(nil)=false 累计 12 轮误关正在浏览的用户。修复：直接 match 并用三 local 接收返回
+    三值；另加防御——st=on 却 ip/bytes 全 nil 时判为探针故障、跳过本轮而非累计离线。
   * IP 用 KOReader 自己的菜单右侧值 / 弹窗显示，天然避开帧缓冲冲突。
   * 桥接脚本只依赖 Kindle 系统接口与现有包里的 filebrowser 二进制 / filebrowser.db，
     不 source lib.sh、不调用 start.sh，因此 KUAL 插件包后续升级不会破坏本插件。
@@ -74,7 +85,7 @@ end
 local ok_tv, tv_module = pcall(require, "ui/widget/textviewer")
 local TextViewer = (ok_tv and type(tv_module) == "table") and tv_module or nil
 
-local PLUGIN_VERSION = "1.1.6"
+local PLUGIN_VERSION = "1.1.8"
 
 -- 依赖项目开源地址：KUAL 扩展包「网页文件管理器 2」（提供核心程序）
 local URL_KUAL_EXT = "https://github.com/Gh9518/kindle-filebrowser-optimized"
@@ -163,9 +174,15 @@ local function probe_cached()
     if not f then return probe() end
     local line = f:read("*l")
     f:close()
-    local parsed = line and line:match("^(%S+) (%S+) (%S+)")
-    if not parsed then return probe() end
-    return parsed
+    -- v1.1.8 误关根因修复：绝不能用「短路运算符连接 match 调用」的写法取缓存。
+    -- Lua 的 and/or 短路表达式只保留「第一个」返回值，会把 match 捕获的 ip、bytes
+    -- 两个值截断丢弃 —— 于是 st="on" 能过服务存活判断，但 ip、bytes 全是 nil，
+    -- 看护按 ip_valid(nil)=false、traffic=false 累计 12 轮，把正在浏览/下载的用户误关。
+    -- 必须直接调用 match 并用三个 local 一次性接收，缓存残缺时才回退同步 probe。
+    if not line then return probe() end
+    local st, ip, bytes = line:match("^(%S+) (%S+) (%S+)")
+    if not st then return probe() end
+    return st, ip, bytes
 end
 
 -- IP 形如 192.168.1.5 才算「已联网」；FB_ERR / 空 / 其它一律视为未联网
@@ -386,22 +403,16 @@ function KOFileBrowser:_watchdogTick(gen)
         self._wd = false
         return
     end
-    local online = ip_valid(ip)
-    if online then
-        self._wd_offline = 0
-    else
-        self._wd_offline = self._wd_offline + 1
-    end
-    -- 约 2 分钟无网络即关闭
-    if self._wd_offline >= WD_OFFLINE_LIMIT then
-        self._wd = false
-        self:_autoStop(T("No network for 2 minutes — Web File Browser has been auto-closed.",
-                         "已持续 2 分钟无网络，网页文件管理器已自动关闭。"))
+    -- v1.1.8 防御：服务明明在跑（st=on），却一个判据都没拿到（ip、bytes 全 nil）——
+    -- 这是探针/缓存故障，不是「无网络」。真离线时 ip 至少是字面量 "FB_ERR"，bytes 是数字，
+    -- 不会两个都 nil。此轮跳过判定、保持看护继续跑，绝不累计离线关闭，避免同类误关重演。
+    if ip == nil and bytes == nil then
+        UIManager:scheduleIn(WD_INTERVAL, function() self:_watchdogTick(gen) end)
         return
     end
-    -- 数据传输检测：iptables 80 端口双向累计字节（INPUT dpt:80 + OUTPUT spt:80）是否变化。
-    -- 内核层统计只算访问本服务的包（剔除 Storefront 等无关联网），且 sendfile 零拷贝的
-    -- 下载/上传同样计数 —— 修正 v1.1.1「进程 IO 对 sendfile 无效、传输中被误判无传输」的问题。
+    -- 数据传输检测（先算，供离线判定复用）：iptables 80 端口双向累计字节
+    -- （INPUT dpt:80 + OUTPUT spt:80）是否变化。内核层统计只算访问本服务的包，
+    -- 且 sendfile 零拷贝的下载/上传同样计数。
     local traffic = bytes and bytes ~= "" and bytes ~= self._wd_last_bytes
     if traffic then
         self._wd_last_bytes = bytes
@@ -410,12 +421,35 @@ function KOFileBrowser:_watchdogTick(gen)
         self._wd_idle = self._wd_idle + 1
     end
 
+    -- v1.1.7 核心修复：「正在传输」是联网的最强证据，优先于 IP 字符串判定。
+    -- 旧版把在线判定与传输判定完全分开：IP 一旦连续 12 轮无效（FB_ERR —— 因异步缓存里
+    -- get_ip 偶发拿不到、若 WiFi 从 ifconfig 的固定 4 网卡之外接入等），即使 bytes 一直在涨
+    -- （用户正在浏览/下载），也会在 2 分钟后按「无网络」误关。修复：只要有 80 端口流量增长，
+    -- 就认定在线、清零离线计数；只有在「无 IP 且无传输」双条件同时满足时才累加离线计数。
+    local online = ip_valid(ip) or traffic
+    if online then
+        self._wd_offline = 0
+    else
+        self._wd_offline = self._wd_offline + 1
+    end
+    -- 约 2 分钟「无网络且无传输」才关闭：有下载/浏览时永不触发
+    if self._wd_offline >= WD_OFFLINE_LIMIT then
+        self._wd = false
+        klog("auto-close: offline", self._wd_offline, "ticks, ip =", tostring(ip),
+             ", bytes =", tostring(bytes))
+        self:_autoStop(T("No network for 2 minutes — Web File Browser has been auto-closed.",
+                         "已持续 2 分钟无网络，网页文件管理器已自动关闭。"))
+        return
+    end
+
     -- v1.1.6：不再写 preventScreenSaver。屏幕唤醒/息屏完全交给 KOReader 与系统，
     -- 彻底移除曾导致 suspend/resume 震荡、锁屏卡死的活动常亮机制。
 
     -- 约 5 分钟无数据传输即关闭
     if self._wd_idle >= WD_IDLE_LIMIT then
         self._wd = false
+        klog("auto-close: idle", self._wd_idle, "ticks, ip =", tostring(ip),
+             ", bytes =", tostring(bytes))
         self:_autoStop(T("Web File Browser closed after a period of inactivity.",
                          "长时间无数据传输，已关闭网页文件管理器"))
         return

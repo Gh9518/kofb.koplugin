@@ -66,10 +66,21 @@ listening() {
 
 get_ip() {
     addr=""
-    for ifc in wlan0 eth0 mlan0 tiwlan0; do
-        addr=$(ifconfig "$ifc" 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -1)
-        [ -n "$addr" ] && break
+    # v1.1.7 加固：兼容 ifconfig 新旧两种输出格式（老 "inet addr:X" / 新 "inet X"），
+    # 并扫描所有网卡（不再写死 4 个接口名，兼容 wlan0 之外的 USB/热点/其它固件命名）。
+    # 取第一个非 127.* 的 IPv4；全都没有才 FB_ERR。
+    for ifc in wlan0 eth0 mlan0 tiwlan0 usb0 usbnet0 p2p0 wlan1; do
+        addr=$(ifconfig "$ifc" 2>/dev/null | sed -n -e 's/.*inet addr:\([0-9.]*\).*/\1/p' -e 's/.*[^6]inet \([0-9][0-9.]*\).*/\1/p' | head -1)
+        case "$addr" in
+            ''|127.*) addr="" ;;
+            *) break ;;
+        esac
     done
+    # 兜底：上述常见接口都没有时，扫描 ifconfig 全表（覆盖任意命名）
+    if [ -z "$addr" ]; then
+        addr=$(ifconfig 2>/dev/null | sed -n -e 's/.*inet addr:\([0-9.]*\).*/\1/p' -e 's/.*[^6]inet \([0-9][0-9.]*\).*/\1/p' \
+               | grep -v '^127\.' | head -1)
+    fi
     if [ -z "$addr" ]; then echo "FB_ERR"; else echo "$addr"; fi
 }
 
