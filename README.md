@@ -104,13 +104,15 @@ Delete `koreader/plugins/kofb.koplugin/` and restart KOReader. This plugin does 
 
 ## 原理简述 / How it works
 
-本插件自带 `fb_bridge.sh` 桥接脚本，只做两件事：**放行 80 端口 / 后台拉起已有的 filebrowser 二进制**，并复用 KUAL 扩展包里的核心程序与数据库。它**不回桌面、不写 eips、不碰无线开关、不拉起会写屏的守护、不写屏幕常亮标记**，因此与 KOReader 前台运行完全解耦——KUAL 包后续升级也不会破坏本插件。v1.1.6 起屏幕唤醒/息屏完全交给 KOReader 与系统，插件不再抢占（仅停止服务时做一次清 0 兜底以兼容 KUAL 混合启动）。v1.1.9 起扩展目录定位结果缓存到 `/tmp/fb_ext_dir`（零 grep fork、失效自动重扫）；若仍偶发「找不到扩展目录」，诊断现场记录在 `/tmp/fb_ext_diag.log`，提取它即可定位真因。
+本插件自带 `fb_bridge.sh` 桥接脚本，只做两件事：**放行 80 端口 / 后台拉起已有的 filebrowser 二进制**，并复用 KUAL 扩展包里的核心程序与数据库。它**不回桌面、不写 eips、不碰无线开关、不拉起会写屏的守护、不写屏幕常亮标记**，因此与 KOReader 前台运行完全解耦——KUAL 包后续升级也不会破坏本插件。v1.1.6 起屏幕唤醒/息屏完全交给 KOReader 与系统，插件不再抢占（仅停止服务时做一次清 0 兜底以兼容 KUAL 混合启动）。v1.1.9 起扩展目录定位改用 shell 内置匹配（零 grep fork）；v1.2.2 起**一次定位后即持久锁定**到 `/mnt/us/.kofb_ext_lock`（不受息屏/清 `/tmp` 影响），之后每次直接读锁定值、稳态零扫描零 fork，彻底根治长时间挂起后偶发「找不到扩展目录」——旧版挂在 `/tmp/fb_ext_dir` 的缓存会在 suspend 后被清，叠加挂载抖动导致扫描偶发失败，而目录与文件其实都在。仅当锁定目录失效（卸载/挪走）才重扫。若仍异常，诊断现场记录在 `/tmp/fb_ext_diag.log`（含锁定/缓存值、目录清单、start 失败时的核心与端口日志），提取它即可定位真因。
 The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 and launches the existing `filebrowser` binary in the background — reusing the KUAL extension's core program and database. It does **not** return to the home screen, does **not** write to `eips`, does **not** touch the wireless switch, does **not** start the screen-writing watchdog, and **never writes the screen-awake flag**, so it stays fully decoupled from KOReader's foreground and survives future KUAL extension upgrades. Since v1.1.6 waking/sleeping is 100% handled by KOReader and the system (a single clear-to-0 on stop remains only as a safeguard for mixed KUAL launches). Since v1.1.9 the resolved extension dir is cached at `/tmp/fb_ext_dir` (zero grep fork, auto-rescan when stale); if "extension not found" still recurs, the failure scene is logged to `/tmp/fb_ext_diag.log` — extract it to pinpoint the cause.
 
 ---
 
 ## 更新日志 / Changelog
 
+- **v1.2.2**：**固定目录锁定，根治偶发「找不到 KUAL 扩展目录」**——两份 crash.log 显示两次启动失败都在长时间 suspend/resume 之后，且 `fork failed` 为 0 次：真正原因是 resume 后 `/tmp` 缓存被清、叠加 `/mnt/us` 挂载瞬时抖动，顶层全量扫描偶发失败，而目录与文件都在。既然按指引安装的目录固定不变，改为**一次定位、持久锁定**：找到目录后写入 `/mnt/us/.kofb_ext_lock`（持久存储，不受息屏/清 tmp 影响），此后每次直接读锁定值、稳态零扫描零 fork；仅当锁定目录失效才重扫。另在 start 失败路径写诊断日志（记录目录、锁定/缓存值、核心与端口日志尾部），便于日后提取定位。关于页现标注「已自动锁定」目录。
+  **v1.2.2:** persistent directory lock fixes intermittent "KUAL extension not found" — both crash logs show failures right after long suspend/resume with **zero** `fork failed`: the real cause was the `/tmp` cache being cleared on resume plus transient `/mnt/us` mount jitter making the top-level scan fail, while the directory and files were intact. Since the install path is fixed, it now does **locate-once, lock-persistently**: on first success the dir is written to `/mnt/us/.kofb_ext_lock` (persistent, survives suspend/tmp clears), then every call reads the locked value directly — zero scan, zero fork in steady state; it re-scans only if the locked dir becomes invalid. Start failures now also write a diagnostic log (dir, lock/cache values, core & port log tail) for future extraction. The About page now marks the directory as "auto-locked".
 - **v1.2.1**：**移除 v1.2.0 的静默补核心，改为引导安装**——`ensure_core` 静默下载依赖额外的 fork 与 GitHub 可达，在低内存设备上反而增加失败面。本版彻底移除该逻辑：核心由 KUAL 扩展包提供，缺失时点「启动」会**明确报错并在弹窗直接给出仓库地址** `https://github.com/Gh9518/kindle-filebrowser-optimized`，引导你下载 KUAL 补丁、让核心就位后再回来启动。保留 v1.2.0 针对 crash.log 中 PW4 低内存密集 `fork failed` 的自愈：轮询第 4 秒服务仍未起时重试一次 `spawn("start")`（每次启动限一次）。
   **v1.2.1:** removed v1.2.0's silent core download in favor of guidance — `ensure_core` added extra forks and required GitHub access, widening the failure surface on low-memory devices. The core again comes solely from the KUAL extension; when missing, **Start shows a clear error with the repository URL** `https://github.com/Gh9518/kindle-filebrowser-optimized`, guiding you to download the KUAL patch, put the core in place, then retry. Keeps v1.2.0's self-heal for the PW4 low-memory `fork failed` crashes seen in crash.log: if the service is still off at the 4-second poll, it retries `spawn("start")` once per launch.
 - **v1.2.0**（已回退）：曾尝试核心缺失时静默下载；因依赖 fork/网络、失败面扩大，已于 v1.2.1 移除。
@@ -148,4 +150,4 @@ The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 a
 
 ---
 
-当前版本 / Current version: **1.2.1**。
+当前版本 / Current version: **1.2.2**。

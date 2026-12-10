@@ -1,5 +1,5 @@
 --[[--
-kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.0）
+kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.2）
 
 UI 文案按系统语言显示：系统为简体中文时显示中文，其它（含英文）显示英文。
 判定依据为 KOReader 启动时已加载的 locale（require("gettext").current_lang，
@@ -42,6 +42,12 @@ UI 文案按系统语言显示：系统为简体中文时显示中文，其它�
     一直在涨（真实下载）仍按「无网络」误关。修复：在线判定改为 ip_valid(ip) or traffic，
     有 80 端口流量即视为联网并清零离线计数；离线关闭需「无 IP 且无传输」双条件，杜绝误关。
     同时加固 get_ip：兼容 ifconfig 新旧格式、扫描任意网卡并排除 loopback；关闭前打判据日志。
+  * v1.2.2 固定目录锁定（根治偶发「找不到 KUAL 目录」）：crash.log 显示两次 start FAILED 均在长时间
+    suspend/resume 之后，且 fork failed 为 0 次——根因是 resume 后 /tmp 缓存被清、叠加 /mnt/us 挂载
+    瞬时抖动，顶层 find_ext 全量扫描偶发失败（目录与文件其实都在）。改为一次定位后把目录持久锁定到
+    /mnt/us/.kofb_ext_lock（不受 suspend/清 tmp 影响），之后每次直接读锁定值、稳态零扫描零 fork；
+    仅当锁定目录失效（卸载/挪走）才重扫。另在 start 失败路径写诊断日志（no core/not listening 含 DIR、
+    锁定/缓存值、核心日志尾部），便于日后提取定位真因。
   * v1.2.1 移除静默补核心、改为引导：v1.2.0 的 ensure_core 静默下载在低内存设备上依赖 fork +
     网络可达，反而增加失败面。本版回退该逻辑：核心由 KUAL 扩展包提供，缺失时明确报错并在弹窗
     给出仓库地址 https://github.com/Gh9518/kindle-filebrowser-optimized，引导用户下载 KUAL 补丁
@@ -94,7 +100,7 @@ end
 local ok_tv, tv_module = pcall(require, "ui/widget/textviewer")
 local TextViewer = (ok_tv and type(tv_module) == "table") and tv_module or nil
 
-local PLUGIN_VERSION = "1.2.1"
+local PLUGIN_VERSION = "1.2.2"
 
 -- 依赖项目开源地址：KUAL 扩展包「网页文件管理器 2」（提供核心程序）
 local URL_KUAL_EXT = "https://github.com/Gh9518/kindle-filebrowser-optimized"
@@ -547,9 +553,9 @@ function KOFileBrowser:showAbout()
         "",
         T("Current Status", "当前状态"),
         state_line,
-        T("KUAL extension dir: ", "KUAL 扩展目录：")
-            .. (d ~= "" and d or T("not found (set FB_HOME at the top of fb_bridge.sh)",
-                                   "未找到（可在 fb_bridge.sh 顶部设 FB_HOME）")),
+        T("KUAL extension dir (auto-locked): ", "KUAL 扩展目录（已自动锁定）：")
+            .. (d ~= "" and d or T("not found (install the KUAL patch per the repository below)",
+                                   "未找到（请按下方仓库指引安装 KUAL 补丁）")),
         "",
         T("Dependency", "依赖项目"),
         T("Install the KUAL extension \"Web File Browser 2\" first (it provides the core program)",

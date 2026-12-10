@@ -40,6 +40,20 @@ LOGFILE=/tmp/fb_koreader.log
 EXT_CACHE=/tmp/fb_ext_dir
 EXT_DIAG=/tmp/fb_ext_diag.log
 
+# ── v1.2.2 固定目录锁定 ─────────────────────────────────────────────
+# 根因（见 crash.log）：长时间 suspend 后 /tmp 被清、fb_ext_dir 缓存丢失，
+# 叠加 resume 瞬间 /mnt/us 挂载/IO 抖动，顶层 find_ext 全量扫描偶发失败 →
+# status/dir 返回空 → 误报「找不到 KUAL 扩展目录」，而目录与文件其实都在。
+# 既然按指引安装的目录固定不变，改为「一次定位、持久锁定、稳态零扫描」：
+#   EXT_LOCK 写在 /mnt/us（持久存储，不受 suspend / 清 /tmp 影响），一旦找到
+#   某个有效目录就锁定；之后每次直接读锁定值，不再遍历、不再依赖 /tmp 缓存。
+#   仅当锁定目录失效（用户卸载/挪走）才回退扫描并重新锁定。
+EXT_LOCK="${FB_EXT_LOCK:-/mnt/us/.kofb_ext_lock}"
+# FB_HOME：手动覆盖（测试/特殊安装）。留空即可，正常无需设置。
+# 若你的扩展装在非标准目录，可在此写死绝对路径，例如：
+#   FB_HOME=/mnt/us/extensions/网页文件管理器2
+# 一旦锁定成功即无需再设。
+
 # 零 fork：内置逐行读 config.xml 并匹配扩展 id（不调用 grep，避免低内存 fork 失败漏判）
 config_has_id() {
     while IFS= read -r _fbline; do
@@ -50,44 +64,55 @@ config_has_id() {
     return 1
 }
 
-# 缓存中的目录仍有效？目录在且（有 config.xml 或 可执行核心）即可复用
-ext_cache_valid() {
+# 目录仍有效？目录在，且有 config.xml 或 可执行核心 即可
+ext_dir_valid() {
     case "$1" in
         /*) [ -d "$1" ] && { [ -f "$1/config.xml" ] || [ -x "$1/filebrowser" ]; } ;;
         *)  return 1 ;;
     esac
 }
 
-# 找到目录即原子写缓存（.tmp + mv），读侧绝不读到半行
-ext_cache_save() {
-    printf '%s\n' "$1" > "$EXT_CACHE.tmp" 2>/dev/null && \
-        mv -f "$EXT_CACHE.tmp" "$EXT_CACHE" 2>/dev/null
+# 原子写锁定/缓存（.tmp + mv），读侧绝不读到半行。
+# 整体静默：目录不可写时也不向 stdout/stderr 输出一个字节，绝不污染子命令返回值。
+ext_save() {
+    { printf '%s\n' "$1" > "$2.tmp" 2>/dev/null && \
+      mv -f "$2.tmp" "$2" 2>/dev/null; } >/dev/null 2>&1
 }
+ext_lock_save() { ext_save "$1" "$EXT_LOCK"; }
+ext_cache_save() { ext_save "$1" "$EXT_CACHE"; }
 
 DIR=""
 find_ext() {
     # 1) 显式指定优先（手动覆盖 / 测试）
-    if [ -n "$FB_HOME" ] && [ -d "$FB_HOME" ]; then
-        DIR="$FB_HOME"; return 0
+    if [ -n "$FB_HOME" ] && ext_dir_valid "$FB_HOME"; then
+        DIR="$FB_HOME"; ext_lock_save "$DIR"; return 0
     fi
-    # 2) 缓存复用：一次成功后长期命中，彻底规避瞬时扫描失败（零 fork 读）
+    # 2) 持久锁定目录（v1.2.2）：一次定位后长期命中，稳态零扫描、零 fork、零 /tmp 依赖
+    if [ -f "$EXT_LOCK" ]; then
+        locked=""
+        IFS= read -r locked < "$EXT_LOCK" 2>/dev/null || locked=""
+        if ext_dir_valid "$locked"; then
+            DIR="$locked"; return 0
+        fi
+    fi
+    # 3) 旧 /tmp 缓存（兼容从旧版升级上来的现场）：有效则沿用并升级为持久锁定
     if [ -f "$EXT_CACHE" ]; then
         cached=""
         IFS= read -r cached < "$EXT_CACHE" 2>/dev/null || cached=""
-        if ext_cache_valid "$cached"; then
-            DIR="$cached"; return 0
+        if ext_dir_valid "$cached"; then
+            DIR="$cached"; ext_lock_save "$DIR"; return 0
         fi
     fi
-    # 3) 全量扫描：内置 case 匹配 config.xml（零 grep fork），兼容目录改名
+    # 4) 全量扫描：内置 case 匹配 config.xml（零 grep fork），兼容目录改名
     for d in /mnt/us/extensions/* /mnt/base-us/extensions/*; do
         [ -f "$d/config.xml" ] || continue
         if config_has_id "$d/config.xml"; then
-            DIR="$d"; ext_cache_save "$d"; return 0
+            DIR="$d"; ext_lock_save "$d"; ext_cache_save "$d"; return 0
         fi
     done
-    # 4) 固定路径兜底
+    # 5) 固定路径兜底
     for d in /mnt/us/extensions/filebrowser /mnt/base-us/extensions/filebrowser; do
-        [ -d "$d" ] && { DIR="$d"; ext_cache_save "$d"; return 0; }
+        [ -d "$d" ] && { DIR="$d"; ext_lock_save "$d"; ext_cache_save "$d"; return 0; }
     done
     return 1
 }
@@ -99,7 +124,7 @@ if [ -z "$DIR" ]; then
     # 只保留最近若干条，避免长期累积；写失败也不影响主逻辑。
     {
         echo "$(date '+%m-%d %H:%M:%S') find_ext FAILED"
-        echo "  FB_HOME=${FB_HOME:-<empty>} cache=$(cat "$EXT_CACHE" 2>/dev/null)"
+        echo "  FB_HOME=${FB_HOME:-<empty>} lock=$(cat "$EXT_LOCK" 2>/dev/null) cache=$(cat "$EXT_CACHE" 2>/dev/null)"
         echo "  /mnt/us/extensions: $(ls /mnt/us/extensions 2>&1 | tr '\n' ' ')"
         echo "  /mnt/base-us/extensions: $(ls /mnt/base-us/extensions 2>&1 | tr '\n' ' ')"
     } >> "$EXT_DIAG" 2>/dev/null
@@ -223,7 +248,15 @@ start)
     # 核心程序由 KUAL 扩展包提供，本插件不含也不自动下载。核心缺失时明确报错，
     # 由 Lua 侧引导用户到仓库 https://github.com/Gh9518/kindle-filebrowser-optimized
     # 下载 KUAL 补丁并让核心就位（不再静默下载，避免低内存 fork 失败 + 依赖 GitHub 可达）。
-    [ -x ./filebrowser ] || { echo "FB_ERR: no core (download KUAL patch from repo)"; exit 1; }
+    if [ ! -x ./filebrowser ]; then
+        {
+            echo "$(date '+%m-%d %H:%M:%S') start FAILED: no core"
+            echo "  DIR=$DIR"
+            echo "  ls: $(ls -la ./filebrowser 2>&1 | head -1)"
+            echo "  lock=$(cat "$EXT_LOCK" 2>/dev/null) cache=$(cat "$EXT_CACHE" 2>/dev/null)"
+        } >> "$EXT_DIAG" 2>/dev/null
+        echo "FB_ERR: no core (download KUAL patch from repo)"; exit 1
+    fi
 
     # 【v1.1.0 息屏/省电修复】不再设置 preventScreenSaver 屏幕常亮：
     # Kindle 上「息屏 = 挂起 = 关 WiFi」。旧版在这里置 1 是想防休眠断网，但它是全局标记，
@@ -266,6 +299,11 @@ start)
         echo on
     else
         err=$(tail -n 1 "$LOGFILE" 2>/dev/null | cut -c1-60)
+        {
+            echo "$(date '+%m-%d %H:%M:%S') start FAILED: not listening"
+            echo "  DIR=$DIR pid=$(cat "$PIDFILE" 2>/dev/null) err=$err"
+            echo "  corelog: $(tail -n 3 "$LOGFILE" 2>/dev/null | tr '\n' ' ' | cut -c1-160)"
+        } >> "$EXT_DIAG" 2>/dev/null
         echo "FB_ERR: not listening ($err)"
         exit 1
     fi
