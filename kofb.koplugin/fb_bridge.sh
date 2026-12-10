@@ -1,7 +1,6 @@
 #!/bin/sh
 # fb_bridge.sh — KOReader 快捷方式插件与「网页文件管理器 2」KUAL 包之间的桥接
-# 用法: sh fb_bridge.sh start | stop | status | ip | dir | bytes | probe | quiet | wake | sleep
-#   wake/sleep：活动感知常亮的开/关（仅传输期间置 1，空闲即释放，允许息屏省电）
+# 用法: sh fb_bridge.sh start | stop | status | ip | dir | bytes | probe | quiet
 #   bytes/probe：传输判定源 = iptables 80 端口双向累计字节（INPUT dpt:80 + OUTPUT spt:80）
 #
 # 【为什么不直接调用 KUAL 包的 start.sh / stop.sh】
@@ -221,7 +220,10 @@ start)
         echo on
         exit 0
     fi
-    [ -x ./filebrowser ] || { echo "FB_ERR: no core (run KUAL once)"; exit 1; }
+    # 核心程序由 KUAL 扩展包提供，本插件不含也不自动下载。核心缺失时明确报错，
+    # 由 Lua 侧引导用户到仓库 https://github.com/Gh9518/kindle-filebrowser-optimized
+    # 下载 KUAL 补丁并让核心就位（不再静默下载，避免低内存 fork 失败 + 依赖 GitHub 可达）。
+    [ -x ./filebrowser ] || { echo "FB_ERR: no core (download KUAL patch from repo)"; exit 1; }
 
     # 【v1.1.0 息屏/省电修复】不再设置 preventScreenSaver 屏幕常亮：
     # Kindle 上「息屏 = 挂起 = 关 WiFi」。旧版在这里置 1 是想防休眠断网，但它是全局标记，

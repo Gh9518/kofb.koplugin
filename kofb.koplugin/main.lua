@@ -1,5 +1,5 @@
 --[[--
-kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.1.9）
+kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.0）
 
 UI 文案按系统语言显示：系统为简体中文时显示中文，其它（含英文）显示英文。
 判定依据为 KOReader 启动时已加载的 locale（require("gettext").current_lang，
@@ -42,6 +42,11 @@ UI 文案按系统语言显示：系统为简体中文时显示中文，其它�
     一直在涨（真实下载）仍按「无网络」误关。修复：在线判定改为 ip_valid(ip) or traffic，
     有 80 端口流量即视为联网并清零离线计数；离线关闭需「无 IP 且无传输」双条件，杜绝误关。
     同时加固 get_ip：兼容 ifconfig 新旧格式、扫描任意网卡并排除 loopback；关闭前打判据日志。
+  * v1.2.1 移除静默补核心、改为引导：v1.2.0 的 ensure_core 静默下载在低内存设备上依赖 fork +
+    网络可达，反而增加失败面。本版回退该逻辑：核心由 KUAL 扩展包提供，缺失时明确报错并在弹窗
+    给出仓库地址 https://github.com/Gh9518/kindle-filebrowser-optimized，引导用户下载 KUAL 补丁
+    并让核心就位。保留 v1.2.0 的 fork 失败自愈：crash.log 显示 PW4 低内存密集 fork failed 会让
+    spawn("start") 失败——轮询 n==2 仍 off 时重试一次 spawn（_start_retried 限一次）自愈。
   * v1.1.9 目录定位加固：偶发「找不到 KUAL 扩展目录」——旧版每次调用 fb_bridge.sh 都在顶层
     fork 一个 grep 遍历 config.xml，PW4 低内存 + Storefront 后台联网 + 3~10s 探针并发下偶发
     瞬时失败而误报。改为 shell 内置 read+case 匹配（零 grep fork）、找到后原子写缓存复用、
@@ -89,7 +94,7 @@ end
 local ok_tv, tv_module = pcall(require, "ui/widget/textviewer")
 local TextViewer = (ok_tv and type(tv_module) == "table") and tv_module or nil
 
-local PLUGIN_VERSION = "1.1.9"
+local PLUGIN_VERSION = "1.2.1"
 
 -- 依赖项目开源地址：KUAL 扩展包「网页文件管理器 2」（提供核心程序）
 local URL_KUAL_EXT = "https://github.com/Gh9518/kindle-filebrowser-optimized"
@@ -272,6 +277,7 @@ function KOFileBrowser:onFBStart()
         self:showMessage(text, 5)
         return
     end
+    self._start_retried = false   -- 每次启动重置 fork 失败重试标记
     spawn("start")
     local start_msg = InfoMessage:new{
         text = T("Starting Web File Browser in the background…\nKOReader stays on the current page.",
@@ -279,8 +285,8 @@ function KOFileBrowser:onFBStart()
         align = "center",
     }
     UIManager:show(start_msg)
-    -- 桥接脚本内部会等 80 端口就绪（最长约 8 秒），这里轮询到就绪或超时再弹结果，
-    -- 避免「正在启动」还没结束就误报失败；每 2 秒查一次，最多约 10 秒。
+    -- 桥接脚本内部会等 80 端口就绪（最长约 8 秒），这里轮询到就绪或超时再弹结果。
+    -- 每 2 秒查一次，最多约 10 秒（5 次）。核心缺失时 start 会立即报错，轮询据此弹引导文案。
     self:_pollStart(start_msg, 0, self._resume_gen or 0)
 end
 
@@ -297,6 +303,16 @@ function KOFileBrowser:_pollStart(start_msg, n, gen)
         self:showStartResult()
         return
     end
+    -- fork 失败自愈：crash.log 显示 PW4 低内存时会密集 "fork failed"——start 由
+    -- spawn("start")（os.execute ... &）拉起，fork 失败则脚本根本没运行、status 一直 off。
+    -- 在 n==2（约 4 秒）仍 off 时重试一次 spawn("start")，给瞬时 fork 失败一次自愈机会；
+    -- 每次启动只重试一次（_start_retried），不无限重试。
+    if n == 2 and not self._start_retried then
+        self._start_retried = true
+        klog("start retry: status still off, re-spawning start (suspected fork failure)")
+        spawn("start")
+    end
+    -- 普通启动约 10 秒（5×2s），超时弹结果（成功提示或引导下载 KUAL 补丁）
     if n >= 5 then
         UIManager:close(start_msg)
         self:showStartResult()
@@ -312,11 +328,13 @@ function KOFileBrowser:showStartResult()
     local text
     if st ~= "on" then
         klog("start FAILED (core not running)")
-        text = T("Failed to start: could not launch the \"Web File Browser 2\" core program.\n\n",
-                 "启动失败：未能启动「网页文件管理器 2」核心程序。\n\n")
-            .. T("Please install the KUAL extension \"Web File Browser 2\" and have its core program in place first, "
-                  .. "then come back and tap Start; see the menu \"Status / IP / About\" for the dependency's open-source address.",
-                 "请先安装 KUAL 扩展包「网页文件管理器 2」并让核心程序就位，\n再回来点「启动」；依赖项目开源地址见菜单「状态 / IP / 关于」。")
+        -- 核心由 KUAL 扩展包提供，本插件不含也不自动下载；引导到仓库下载 KUAL 补丁并让核心就位。
+        text = T("Failed to start: the \"Web File Browser 2\" core program is not in place.\n\n",
+                 "启动失败：「网页文件管理器 2」核心程序尚未就位。\n\n")
+            .. T("Download the KUAL patch from the repository below, put the core program in place, "
+                  .. "then come back and tap Start:\n",
+                 "请到下方仓库下载 KUAL 补丁，让核心程序就位后回来点「启动」：\n")
+            .. URL_KUAL_EXT
     else
         -- 服务已就绪：启动自动关闭看护（无网络 2 分钟 / 无数据传输 5 分钟即关）
         self:_startWatchdog()
@@ -491,9 +509,10 @@ function KOFileBrowser:showInfo(prefix)
     local text
     if st ~= "on" then
         text = T("The service is not ready or not started.\n\n"
-                  .. "Please install the KUAL extension and have its core program in place first, "
-                  .. "then come back and tap Start; see \"Status / IP / About\" for the dependency address and current status.",
-                 "服务尚未就绪或未启动。\n\n请先安装 KUAL 扩展包并让核心程序就位，\n再回来点「启动」；依附项目地址与当前状态见「状态 / IP / 关于」。")
+                  .. "Download the KUAL patch from the repository below, put the core program in place, "
+                  .. "then come back and tap Start:\n",
+                 "服务尚未就绪或未启动。\n\n请到下方仓库下载 KUAL 补丁，让核心程序就位后回来点「启动」：\n")
+            .. URL_KUAL_EXT
     elseif ip == "" or ip == "Offline" or ip:find("FB_ERR") then
         text = T("Web File Browser has started, but there is no network connection now.\n"
                   .. "It will pop up the device IP automatically once Wi-Fi is connected.",

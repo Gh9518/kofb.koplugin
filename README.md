@@ -17,10 +17,10 @@
   Easy transfer: once running, open `http://<device-IP>` in any browser on the same Wi-Fi to upload, download and manage files on the Kindle like a network drive — no USB cable needed.
 - **不用退出 KOReader / Stay in KOReader**：启动与关闭都在 KOReader 内完成，KOReader 始终在前台。**不会退回 Kindle 桌面，也不会改写屏幕帧缓冲**（避免在 KOReader 界面上花屏）。
   Both start and stop happen inside KOReader; KOReader stays in the foreground. It never drops to the Kindle home screen and never writes to the framebuffer (so no flicker over the KOReader UI).
-- **不另装一套 filebrowser / No separate FileBrowser install**：市面上有些插件会在设备上**再运行一份自己的 filebrowser 程序**；本插件**不重复安装任何核心程序**，而是直接复用你已经装好的 KUAL 扩展包「网页文件管理器 2」里的 filebrowser 二进制。
-  Some plugins run their own copy of FileBrowser on the device; this plugin installs nothing extra and simply reuses the `filebrowser` binary already provided by the KUAL extension "Web File Browser 2".
-- **⚠️ 依赖前提（务必先读）/ Dependency required (read first)**：本插件**只是快捷方式，本身不含核心程序**。使用前必须先在 Kindle 上装好 KUAL 扩展包「网页文件管理器 2」并让核心程序就位（见下方「依赖」）。未满足依赖时点「启动」会明确提示如何补齐，而不是静默失败。
-  This plugin is **only a shortcut — it contains no core program**. You must first install the KUAL extension "Web File Browser 2" and have its core program in place (see "Dependencies" below). If the dependency is missing, tapping **Start** tells you exactly how to install it instead of failing silently.
+- **不另装一套 filebrowser / No separate FileBrowser install**：市面上有些插件会在设备上**再运行一份自己的 filebrowser 程序**；本插件运行时直接复用 KUAL 扩展包「网页文件管理器 2」里的 filebrowser 二进制，**不常驻第二套程序**。本插件**不含、也不自动下载核心程序**。
+  Some plugins run their own copy of FileBrowser on the device; this plugin reuses the `filebrowser` binary already provided by the KUAL extension "Web File Browser 2" — no second resident program. This plugin **does not bundle or auto-download the core program**.
+- **⚠️ 依赖前提（务必先读）/ Dependency required (read first)**：本插件**只是快捷方式**，依赖 KUAL 扩展包「网页文件管理器 2」及其核心程序（见下方「依赖」）。**核心缺失时点「启动」会明确报错并给出仓库地址**，引导你下载 KUAL 补丁、让核心就位后再回来启动，而不会静默失败。
+  This plugin is **only a shortcut**; it depends on the KUAL extension "Web File Browser 2" and its core program (see "Dependencies"). If the core is missing, **Start shows a clear error with the repository URL**, guiding you to download the KUAL patch, put the core in place, then come back — never fails silently.
 
 ---
 
@@ -30,8 +30,8 @@
   Install the KUAL extension **"Web File Browser 2"** first (it provides the `filebrowser` core program):
   - 开源地址 / Source: <https://github.com/Gh9518/kindle-filebrowser-optimized>
 
-> 能进入 KOReader 的用户，KUAL 启动器与 KOReader 本身通常已就绪；唯一额外要装的就是上面的扩展包，本插件不捆绑、不下载、不运行额外的 filebrowser。
-> If you can already open KOReader, the KUAL launcher and KOReader itself are already in place — the only extra thing to install is the extension above. This plugin does **not** bundle, download, or run an extra FileBrowser.
+> 能进入 KOReader 的用户，KUAL 启动器与 KOReader 本身通常已就绪；唯一额外要装的就是上面的扩展包。本插件不捆绑、不常驻、也不自动下载 filebrowser；核心二进制缺失时请在上述仓库下载 KUAL 补丁并安装（v1.2.1 起点「启动」会直接给出该仓库地址）。
+> If you can already open KOReader, the KUAL launcher and KOReader itself are already in place — the only extra thing to install is the extension above. This plugin does **not** bundle, run, or auto-download an extra FileBrowser; if the core binary is missing, download and install the KUAL patch from the repository above (since v1.2.1, tapping **Start** shows that URL directly).
 
 ---
 
@@ -111,6 +111,10 @@ The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 a
 
 ## 更新日志 / Changelog
 
+- **v1.2.1**：**移除 v1.2.0 的静默补核心，改为引导安装**——`ensure_core` 静默下载依赖额外的 fork 与 GitHub 可达，在低内存设备上反而增加失败面。本版彻底移除该逻辑：核心由 KUAL 扩展包提供，缺失时点「启动」会**明确报错并在弹窗直接给出仓库地址** `https://github.com/Gh9518/kindle-filebrowser-optimized`，引导你下载 KUAL 补丁、让核心就位后再回来启动。保留 v1.2.0 针对 crash.log 中 PW4 低内存密集 `fork failed` 的自愈：轮询第 4 秒服务仍未起时重试一次 `spawn("start")`（每次启动限一次）。
+  **v1.2.1:** removed v1.2.0's silent core download in favor of guidance — `ensure_core` added extra forks and required GitHub access, widening the failure surface on low-memory devices. The core again comes solely from the KUAL extension; when missing, **Start shows a clear error with the repository URL** `https://github.com/Gh9518/kindle-filebrowser-optimized`, guiding you to download the KUAL patch, put the core in place, then retry. Keeps v1.2.0's self-heal for the PW4 low-memory `fork failed` crashes seen in crash.log: if the service is still off at the 4-second poll, it retries `spawn("start")` once per launch.
+- **v1.2.0**（已回退）：曾尝试核心缺失时静默下载；因依赖 fork/网络、失败面扩大，已于 v1.2.1 移除。
+  **v1.2.0** (rolled back): briefly auto-downloaded a missing core; removed in v1.2.1 because it required forking/network and widened failures.
 - **v1.1.9**：修复「偶尔找不到 KUAL 扩展目录」。旧版每次调用 `fb_bridge.sh`（展开菜单、启动、3~10 秒的后台探针等）都在顶层 `DIR=$(find_ext)` 重新遍历扩展目录、并对每个 `config.xml` fork 一个 `grep`；PW4 低内存叠加 Storefront 后台联网与高频探针并发时，`grep`/glob 偶发瞬时失败，`find_ext` 偶发返回空 → 误报「未找到扩展目录」（目录本身稳定存在，「偶尔」正是瞬时 fork/IO 失败的特征）。修复：`config_has_id()` 用 shell 内置 `read`+`case` 匹配 id（零 grep fork）；找到后原子写缓存 `/tmp/fb_ext_dir`，后续命中且目录仍有效即复用（失效自动重扫，兼容卸载/更换扩展）；直置全局 `DIR` 省掉命令替换子 shell；失败时追加诊断日志 `/tmp/fb_ext_diag.log`（含时间、FB_HOME、缓存值、两个 extensions 目录清单，保留最近 200 条）。若仍复现，请提取该诊断日志。
   **v1.1.9:** fixed "occasionally cannot find the KUAL extension directory". The old `fb_bridge.sh` re-ran `DIR=$(find_ext)` at the top on every call (menu expansion, start, 3–10s background probes), walking the extension dirs and forking a `grep` per `config.xml`; on low-memory PW4 with Storefront background networking plus high-frequency probe concurrency, `grep`/glob occasionally failed transiently, so `find_ext` returned empty → false "extension not found" (the directory itself is stable; "occasionally" is the signature of transient fork/IO failure). Fix: `config_has_id()` matches the id with shell built-in `read`+`case` (zero grep fork); on success it atomically writes a cache `/tmp/fb_ext_dir`, reused on later hits while still valid (auto-rescans if stale, e.g. after uninstall/swap); sets global `DIR` directly (no command-substitution subshell); and appends a diagnostic log `/tmp/fb_ext_diag.log` on failure (time, FB_HOME, cache value, both extensions dir listings, last 200 entries). If it still recurs, please extract that diagnostic log.
 - **v1.1.8**：根治 v1.1.7 后仍在「正在浏览内部文件时被 2 分钟误关」——本次 crash.log 关闭判据为 `auto-close: offline 12 ticks, ip = nil, bytes = nil`，即启动能显示真实 IP（10.40.242.28）、看护却拿到全 nil。根因：v1.1.5 引入的异步探针缓存读取写成 `local parsed = line and line:match(...)`，Lua 的 `and` 短路只保留第一个捕获值，把 IP、字节两个判据截断丢弃；状态 `on` 能过服务存活判断，但看护按 `ip_valid(nil)=false`、`traffic=false` 累计 12 轮（约 2 分钟）就误关，与是否正在浏览/下载无关。修复：`probe_cached()` 改为直接 `match` 并用三个 local 接收、完整返回状态/IP/字节；另加防御——服务在跑（`st=on`）却 `ip/bytes` 全 nil 时判为探针故障、跳过本轮而非累计离线（真离线时 `ip` 至少是 `FB_ERR` 字面量，不会两个都 nil），同类误关不再可能。
@@ -144,4 +148,4 @@ The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 a
 
 ---
 
-当前版本 / Current version: **1.1.9**。
+当前版本 / Current version: **1.2.1**。
