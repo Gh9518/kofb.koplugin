@@ -1,5 +1,5 @@
 --[[--
-kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.10）
+kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.11）
 
 功能：KUAL 核心程序的 KOReader 快捷入口。核心由 KUAL 扩展包提供：
   https://github.com/Gh9518/kindle-filebrowser-optimized
@@ -110,13 +110,14 @@ local function T(en, cn)
     return l:match("zh") and cn or en
 end
 
-local PLUGIN_VERSION = "1.2.10"
+local PLUGIN_VERSION = "1.2.11"
 
 -- 依赖项目开源地址：KUAL 扩展包「网页文件管理器 2」（提供核心程序）
 local URL_KUAL_EXT = "https://github.com/Gh9518/kindle-filebrowser-optimized"
 
--- 自动关闭阈值（WD_INTERVAL 秒/轮，由 UIManager 调度）：
---   WD_OFFLINE_LIMIT × 10s ≈ 2 分钟无网络；WD_IDLE_LIMIT × 10s ≈ 5 分钟无传输。
+-- 自动关闭阈值（真实秒数，与息屏/唤醒无关；WD_INTERVAL 仅为轮询间隔）：
+--   WD_OFFLINE_LIMIT × WD_INTERVAL = 120s ≈ 2 分钟无网络；
+--   WD_IDLE_LIMIT × WD_INTERVAL = 300s ≈ 5 分钟无传输。
 local WD_INTERVAL = 10
 local WD_OFFLINE_LIMIT = 12
 local WD_IDLE_LIMIT = 30
@@ -371,20 +372,22 @@ function KOFileBrowser:_maybeWatchNetwork()
     self:_watchNetwork(0, self._net_gen)
 end
 
--- 自动关闭看护：无网络 / 无传输达阈值即关；带 gen 代际，挂起后旧回调作废。
+-- 自动关闭看护：用 os.time() 真实时间戳累计，息屏/唤醒不清零；带 gen 代际，挂起后旧回调作废。
 function KOFileBrowser:_startWatchdog()
     if self._wd then return end
     self._wd = true
+    self._wd_paused = false
     self._wd_gen = (self._wd_gen or 0) + 1
-    self._wd_offline = 0          -- 连续无网络轮询次数
-    self._wd_idle = 0             -- 连续无数据传输轮询次数
+    local now = os.time()
+    self._wd_online_since = now   -- 最近一次「有网络」的时刻
+    self._wd_traffic_since = now  -- 最近一次「有传输」的时刻
     local _, _, bytes = probe()
     self._wd_last_bytes = bytes
     self:_watchdogTick(self._wd_gen)
 end
 
 function KOFileBrowser:_watchdogTick(gen)
-    if not self._wd or gen ~= self._wd_gen then return end
+    if not self._wd or self._wd_paused or gen ~= self._wd_gen then return end
     local st, ip, bytes = probe_cached()
     probe_async()
     if st ~= "on" then
@@ -393,37 +396,36 @@ function KOFileBrowser:_watchdogTick(gen)
         return
     end
     if ip == nil and bytes == nil then
+        -- 探针故障：不累计，下一轮再判
         UIManager:scheduleIn(WD_INTERVAL, function() self:_watchdogTick(gen) end)
         return
     end
+    local now = os.time()
     -- 传输判定：iptables 80 端口双向累计字节（INPUT dpt:80 + OUTPUT spt:80）是否变化。
     local traffic = bytes and bytes ~= "" and bytes ~= self._wd_last_bytes
     if traffic then
         self._wd_last_bytes = bytes
-        self._wd_idle = 0
-    else
-        self._wd_idle = self._wd_idle + 1
+        self._wd_traffic_since = now
     end
-
     local online = ip_valid(ip) or traffic
     if online then
-        self._wd_offline = 0
-    else
-        self._wd_offline = self._wd_offline + 1
+        self._wd_online_since = now
     end
-    if self._wd_offline >= WD_OFFLINE_LIMIT then
+
+    -- 用真实时间差判定；息屏期间 UIManager 停摆，唤醒后第一条 tick 直接把时长算进来。
+    local offline_secs = now - (self._wd_online_since or now)
+    local idle_secs = now - (self._wd_traffic_since or now)
+    if offline_secs >= WD_OFFLINE_LIMIT * WD_INTERVAL then
         self._wd = false
-        klog("auto-close: offline", self._wd_offline, "ticks, ip =", tostring(ip),
+        klog("auto-close: offline", offline_secs, "s, ip =", tostring(ip),
              ", bytes =", tostring(bytes))
         self:_autoStop(T("No network for 2 minutes — Web File Browser has been auto-closed.",
                          "已持续 2 分钟无网络，网页文件管理器已自动关闭。"))
         return
     end
-
-
-    if self._wd_idle >= WD_IDLE_LIMIT then
+    if idle_secs >= WD_IDLE_LIMIT * WD_INTERVAL then
         self._wd = false
-        klog("auto-close: idle", self._wd_idle, "ticks, ip =", tostring(ip),
+        klog("auto-close: idle", idle_secs, "s, ip =", tostring(ip),
              ", bytes =", tostring(bytes))
         self:_autoStop(T("Web File Browser closed after a period of inactivity.",
                          "长时间无数据传输，已关闭网页文件管理器"))
@@ -533,11 +535,12 @@ function KOFileBrowser:onKOFBShowIP()  self:showInfo(nil) end
 
 function KOFileBrowser:onSuspend()
     -- 挂起：仅内存操作，不 fork / 不查电源状态。
+    -- 关键：不把 _wd 置 false、不动三个时间戳，让息屏时长计入真实时间差。
     self._resume_gen = (self._resume_gen or 0) + 1
     self._resume_restart = true
-    self._wd = false
+    self._wd_paused = true          -- 暂停 tick，休眠期间旧回调作废、不再调度
     self._net_watch = false
-    klog("onSuspend: memory-only, no shell/powerd, gen =", self._resume_gen)
+    klog("onSuspend: memory-only, watchdog paused (timestamps kept), gen =", self._resume_gen)
 end
 
 function KOFileBrowser:onResume()
@@ -547,7 +550,7 @@ function KOFileBrowser:onResume()
     end
     self._resume_restart = false
     local gen = self._resume_gen or 0
-    klog("onResume: deferred check queued, gen =", gen)
+    klog("onResume: watchdog resume queued, gen =", gen)
     UIManager:scheduleIn(WD_INTERVAL + 5, function()
         if gen ~= self._resume_gen then
             klog("onResume: deferred check cancelled (generation changed, oscillation)")
@@ -555,11 +558,20 @@ function KOFileBrowser:onResume()
         end
         local st = capture("status")
         if st ~= "on" then
-            klog("onResume: service off, no watchdog")
+            self._wd = false
+            self._wd_paused = false
+            klog("onResume: service off, watchdog stopped")
             return
         end
-        klog("onResume: service on, restore watchdog")
-        self:_startWatchdog()
+        -- 不重置任何时间戳：第一条 tick 用真实时长判定，息屏时间照样计入。
+        self._wd_paused = false
+        if self._wd then
+            klog("onResume: service on, watchdog resumes with kept timestamps")
+            self:_watchdogTick(self._wd_gen)
+        else
+            klog("onResume: service on, watchdog not armed, start it")
+            self:_startWatchdog()
+        end
     end)
 end
 
