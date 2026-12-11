@@ -1,5 +1,5 @@
 --[[--
-kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.9）
+kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.10）
 
 功能：KUAL 核心程序的 KOReader 快捷入口。核心由 KUAL 扩展包提供：
   https://github.com/Gh9518/kindle-filebrowser-optimized
@@ -12,11 +12,92 @@ kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.
 --]]--
 
 local Dispatcher = require("dispatcher")
-local InfoMessage = require("ui/widget/infomessage")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local GetText = require("gettext")
 local logger = require("logger")
+
+-- KOReader 首页（Home Screen）对 InfoMessage 的 alignment 处理与阅读页不一致，
+-- 这里直接用 TextBoxWidget 写死左对齐，保证两个界面排版相同。
+local Blitbuffer = require("ffi/blitbuffer")
+local CenterContainer = require("ui/widget/container/centercontainer")
+local Device = require("device")
+local Font = require("ui/font")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local Size = require("ui/size")
+local TextBoxWidget = require("ui/widget/textboxwidget")
+
+local LeftInfoMessage = InputContainer:extend{
+    text = "",
+    timeout = nil,
+    face = nil,
+    modal = true,
+    dismissable = true,
+    _timeout_func = nil,
+}
+
+function LeftInfoMessage:init()
+    if not self.face then
+        self.face = Font:getFace("infofont")
+    end
+    local Screen = Device.screen
+    if self.dismissable then
+        self.ges_events.TapClose = {
+            GestureRange:new{
+                ges = "tap",
+                range = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() },
+            }
+        }
+        if Device:hasKeys() then
+            self.key_events.AnyKeyPressed = { { Device.input.group.Any } }
+        end
+    end
+    local text_widget = TextBoxWidget:new{
+        text = self.text,
+        face = self.face,
+        width = math.floor(Screen:getWidth() * 2 / 3),
+        alignment = "left",
+    }
+    local frame = FrameContainer:new{
+        background = Blitbuffer.COLOR_WHITE,
+        radius = Size.radius.window,
+        text_widget,
+    }
+    self[1] = CenterContainer:new{
+        dimen = Screen:getSize(),
+        frame,
+    }
+end
+
+function LeftInfoMessage:onShow()
+    UIManager:setDirty(self, function() return "ui", self[1].dimen end)
+    if self.timeout then
+        self._timeout_func = function()
+            self._timeout_func = nil
+            UIManager:close(self)
+        end
+        UIManager:scheduleIn(self.timeout, self._timeout_func)
+    end
+    return true
+end
+
+function LeftInfoMessage:onCloseWidget()
+    if self._timeout_func then
+        UIManager:unschedule(self._timeout_func)
+        self._timeout_func = nil
+    end
+    UIManager:setDirty(nil, "ui")
+end
+
+function LeftInfoMessage:onTapClose()
+    UIManager:close(self)
+    return true
+end
+LeftInfoMessage.onAnyKeyPressed = LeftInfoMessage.onTapClose
+LeftInfoMessage.onClose = LeftInfoMessage.onTapClose
 
 local function klog(...)
     logger.info("kofb:", ...)
@@ -29,7 +110,7 @@ local function T(en, cn)
     return l:match("zh") and cn or en
 end
 
-local PLUGIN_VERSION = "1.2.9"
+local PLUGIN_VERSION = "1.2.10"
 
 -- 依赖项目开源地址：KUAL 扩展包「网页文件管理器 2」（提供核心程序）
 local URL_KUAL_EXT = "https://github.com/Gh9518/kindle-filebrowser-optimized"
@@ -188,10 +269,9 @@ function KOFileBrowser:onFBStart()
     end
     self._start_retried = false   -- 每次启动重置 fork 失败重试标记
     spawn("start")
-    local start_msg = InfoMessage:new{
+    local start_msg = LeftInfoMessage:new{
         text = T("Starting Web File Browser in the background…\nKOReader stays on the current page.",
                   "正在后台启动网页文件管理器…\nKOReader 保持在当前页面。"),
-        alignment = "left",
     }
     UIManager:show(start_msg)
     -- 轮询等待就绪（2 秒 × 5 次）。
@@ -370,7 +450,7 @@ end
 
 -- 定时自动关闭的简短弹窗（左对齐）
 function KOFileBrowser:showMessage(text, timeout)
-    UIManager:show(InfoMessage:new{ text = text, show_icon = false, timeout = timeout, alignment = "left" })
+    UIManager:show(LeftInfoMessage:new{ text = text, timeout = timeout })
 end
 
 -- 手动查看当前状态 / IP
@@ -396,7 +476,7 @@ function KOFileBrowser:showInfo(prefix)
     if prefix then
         text = prefix .. "\n\n" .. text
     end
-    UIManager:show(InfoMessage:new{ text = text, show_icon = false, alignment = "left" })
+    UIManager:show(LeftInfoMessage:new{ text = text })
 end
 
 function KOFileBrowser:showAbout()
@@ -443,7 +523,7 @@ function KOFileBrowser:showAbout()
         IND .. URL_KUAL_EXT,
     }, "\n")
 
-    UIManager:show(InfoMessage:new{ text = text, show_icon = false, alignment = "left" })
+    UIManager:show(LeftInfoMessage:new{ text = text })
 end
 
 -- Dispatcher 事件入口（可绑到手势 / 物理按键 / 快捷面板）

@@ -111,6 +111,8 @@ The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 a
 
 ## 更新日志 / Changelog
 
+- **v1.2.10**：**修复首页关于弹窗排版居中**——KOReader 首页（Home Screen）会忽略 `InfoMessage` 的 `alignment="left"` 字段，把文本按居中渲染（阅读页正常）。本版不再依赖其对齐透传：所有弹窗改用自包含的 `LeftInfoMessage`（内部 `TextBoxWidget` 写死 `alignment="left"`），首页与阅读页排版完全一致——三个标题顶格、其余缩进两个全角空格；启动 / 状态 / 自动关闭提示同样受益。
+  **v1.2.10:** fixed the centered About popup on the Home Screen — KOReader's Home Screen ignores `InfoMessage`'s `alignment="left"` and renders text centered (the reading view is fine). This version no longer relies on that pass-through: all popups use a self-contained `LeftInfoMessage` (a `TextBoxWidget` with `alignment="left"` hardcoded), so Home Screen and reading view render identically — three headings flush-left, all other lines indented by two full-width spaces; start/status/auto-close notices benefit as well.
 - **v1.2.9**：**精简脚本注释**——删除两个脚本里的版本迭代说明、功能由来解释与实现方案叙述，仅保留功能区介绍和必要参数说明（可修改参数块、命令用法、环境变量、自动关闭阈值、Dispatcher 入口等），便于修改相关代码。经逐行比对确认功能代码零改动，全套稳定性测试通过。
   **v1.2.9:** trimmed script comments — removed version-iteration notes, design rationale, and implementation-detail narration from both scripts, keeping only function overviews and the parameters needed to edit the code (customization blocks, command usage, environment variables, auto-close thresholds, Dispatcher entries). A line-by-line comparison confirmed zero functional-code changes, and the full regression suite passes.
 - **v1.2.8**：**关于页段首缩进**——仅「网页文件管理器 2」「当前状态」「依赖项目」三个标题行顶格左对齐，其余各行（KOReader 版本行、服务/当前IP/扩展目录、依赖说明与仓库地址）统一缩进两个全角空格（后退2个字），形成段首缩进、层次更清晰。
@@ -164,4 +166,4 @@ The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 a
 
 ---
 
-当前版本 / Current version: **1.2.9**。
+当前版本 / Current version: **1.2.10**。
