@@ -111,6 +111,8 @@ The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 a
 
 ## 更新日志 / Changelog
 
+- **v1.2.12**：**新增低频诊断日志以定位「无传输不关闭」**——每约 60 秒在看护运行时记一行 `wd diag: idle/offline/ip/bytes/last_bytes/traffic`，并在看护启动时记 `watchdog armed ... baseline bytes`。用于区分「看护没 arm」与「bytes 被持续刷新导致 idle 计时反复归零」两种情况；休眠期间不写、不碰电源路径，不影响省电。看护判定逻辑与 v1.2.11 完全相同，仅增加日志。
+  **v1.2.12:** added low-frequency diagnostic logging to pinpoint "no auto-close on idle" — one `wd diag: idle/offline/ip/bytes/last_bytes/traffic` line per ~60s while the watchdog runs, plus a `watchdog armed ... baseline bytes` line at arm time. Distinguishes "watchdog never armed" from "bytes keeps changing so the idle timer resets". Nothing is written during suspend; no power-path changes. Watchdog decisions are identical to v1.2.11 — logging only.
 - **v1.2.11**：**修复「长时间无传输不自动关闭」**——旧版看护按轮询次数累计，息屏（suspend）时 `onSuspend` 停掉看护、`onResume` 又清零计数；Kindle 阅读时频繁息屏/唤醒，计数反复归零，永远累不到 5 分钟阈值。本版改用 `os.time()` 真实时间戳累计「最近有网络 / 最近有传输」的时刻，息屏期间只暂停 tick、保留时间戳，唤醒后第一条 tick 直接把息屏时长算进去，达 2 分钟无网络 / 5 分钟无传输即自动关闭。挂起路径仍为零 fork / 零 LIPC（不查电源、不碰常亮），不影响息屏省电。注意：这是 KOReader 侧看护，KOReader 退出后看护随之消失，核心仍会后台运行（如需退出后也自动关闭须由 KUAL 核心侧守护负责）。
   **v1.2.11:** fixed "no auto-close after prolonged inactivity" — the old watcher counted ticks, but `onSuspend` stopped it and `onResume` reset the counter; frequent screen-off/wake cycles on a Kindle kept zeroing it, so the 5-minute threshold was never reached. This version uses `os.time()` real timestamps for "last online / last traffic", pauses ticks during suspend while keeping timestamps, and the first tick after wake folds the elapsed screen-off time straight in — auto-closing at 2 min offline / 5 min idle. The suspend path stays zero-fork / zero-LIPC (no power query, no wake flag), so sleep/power saving is unaffected. Note: this is a KOReader-side watcher; it stops when KOReader exits and the core keeps running in the background (auto-close after KOReader exit must be handled by the KUAL core side).
 - **v1.2.10**：**修复首页关于弹窗排版居中**——KOReader 首页（Home Screen）会忽略 `InfoMessage` 的 `alignment="left"` 字段，把文本按居中渲染（阅读页正常）。本版不再依赖其对齐透传：所有弹窗改用自包含的 `LeftInfoMessage`（内部 `TextBoxWidget` 写死 `alignment="left"`），首页与阅读页排版完全一致——三个标题顶格、其余缩进两个全角空格；启动 / 状态 / 自动关闭提示同样受益。
@@ -168,4 +170,4 @@ The plugin ships a small `fb_bridge.sh` bridge script that only: opens port 80 a
 
 ---
 
-当前版本 / Current version: **1.2.11**。
+当前版本 / Current version: **1.2.12**。

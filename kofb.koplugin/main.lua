@@ -1,5 +1,5 @@
 --[[--
-kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.11）
+kofb.koplugin — 「网页文件管理器 2」的 KOReader 快捷方式（v1.2.12）
 
 功能：KUAL 核心程序的 KOReader 快捷入口。核心由 KUAL 扩展包提供：
   https://github.com/Gh9518/kindle-filebrowser-optimized
@@ -110,7 +110,7 @@ local function T(en, cn)
     return l:match("zh") and cn or en
 end
 
-local PLUGIN_VERSION = "1.2.11"
+local PLUGIN_VERSION = "1.2.12"
 
 -- 依赖项目开源地址：KUAL 扩展包「网页文件管理器 2」（提供核心程序）
 local URL_KUAL_EXT = "https://github.com/Gh9518/kindle-filebrowser-optimized"
@@ -383,6 +383,8 @@ function KOFileBrowser:_startWatchdog()
     self._wd_traffic_since = now  -- 最近一次「有传输」的时刻
     local _, _, bytes = probe()
     self._wd_last_bytes = bytes
+    self._wd_diag_n = 0
+    klog("watchdog armed, gen =", self._wd_gen, ", baseline bytes =", tostring(bytes))
     self:_watchdogTick(self._wd_gen)
 end
 
@@ -415,6 +417,17 @@ function KOFileBrowser:_watchdogTick(gen)
     -- 用真实时间差判定；息屏期间 UIManager 停摆，唤醒后第一条 tick 直接把时长算进来。
     local offline_secs = now - (self._wd_online_since or now)
     local idle_secs = now - (self._wd_traffic_since or now)
+
+    -- 低频诊断日志：每 6 轮（约 60s）记一行，便于排查「长时间无传输不关闭」。
+    -- 只在看护运行时写、休眠期间不写（onSuspend 已 paused，tick 直接 return）。
+    self._wd_diag_n = (self._wd_diag_n or 0) + 1
+    if self._wd_diag_n >= 6 then
+        self._wd_diag_n = 0
+        klog("wd diag: idle", idle_secs, "offline", offline_secs,
+             "ip", tostring(ip), "bytes", tostring(bytes),
+             "last_bytes", tostring(self._wd_last_bytes), "traffic", tostring(traffic))
+    end
+
     if offline_secs >= WD_OFFLINE_LIMIT * WD_INTERVAL then
         self._wd = false
         klog("auto-close: offline", offline_secs, "s, ip =", tostring(ip),
